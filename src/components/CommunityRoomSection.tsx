@@ -104,6 +104,9 @@ export default function CommunityRoomSection({ currentUser }: CommunityRoomSecti
   // WebSocket reference
   const socketRef = useRef<WebSocket | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const heartbeatIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const isManualCloseRef = useRef(false);
 
   // Audio Synth (Web Audio API) state
   const [isMusicPlaying, setIsMusicPlaying] = useState(false);
@@ -124,9 +127,17 @@ export default function CommunityRoomSection({ currentUser }: CommunityRoomSecti
 
   // Initialize and maintain WebSocket connection
   useEffect(() => {
+    isManualCloseRef.current = false;
     connectWebSocket(selectedRoom);
 
     return () => {
+      isManualCloseRef.current = true;
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+      if (heartbeatIntervalRef.current) {
+        clearInterval(heartbeatIntervalRef.current);
+      }
       if (socketRef.current) {
         socketRef.current.close();
       }
@@ -138,6 +149,12 @@ export default function CommunityRoomSection({ currentUser }: CommunityRoomSecti
     setWsStatus('connecting');
     if (socketRef.current) {
       socketRef.current.close();
+    }
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+    }
+    if (heartbeatIntervalRef.current) {
+      clearInterval(heartbeatIntervalRef.current);
     }
 
     // Determine the protocol (ws vs wss)
@@ -163,6 +180,13 @@ export default function CommunityRoomSection({ currentUser }: CommunityRoomSecti
         }
       };
       socket.send(JSON.stringify(joinPayload));
+
+      // Start client heartbeat (Ping every 15 seconds to keep connection alive)
+      heartbeatIntervalRef.current = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'ping', data: null }));
+        }
+      }, 15000);
     };
 
     socket.onmessage = (event) => {
@@ -171,6 +195,11 @@ export default function CommunityRoomSection({ currentUser }: CommunityRoomSecti
         const { type, data } = payload;
 
         switch (type) {
+          case 'pong': {
+            // Heartbeat response from server, ignore or log
+            break;
+          }
+
           case 'init': {
             if (data.roomId === roomId) {
               setMessages(data.messages || []);
@@ -224,11 +253,23 @@ export default function CommunityRoomSection({ currentUser }: CommunityRoomSecti
     socket.onclose = () => {
       setWsStatus('disconnected');
       console.log('[WS Client] Closed');
+      if (heartbeatIntervalRef.current) {
+        clearInterval(heartbeatIntervalRef.current);
+      }
+      
+      // Auto-reconnect if not closed manually
+      if (!isManualCloseRef.current) {
+        console.log('[WS Client] Unexpected disconnect. Attempting reconnect in 3 seconds...');
+        reconnectTimeoutRef.current = setTimeout(() => {
+          connectWebSocket(roomId);
+        }, 3000);
+      }
     };
 
     socket.onerror = (error) => {
       console.error('[WS Client] Error:', error);
       setWsStatus('disconnected');
+      socket.close();
     };
   };
 

@@ -729,6 +729,11 @@ Chi tiết nội dung:
             });
             break;
           }
+
+          case "ping": {
+            ws.send(JSON.stringify({ type: "pong" }));
+            break;
+          }
         }
       } catch (err) {
         console.error("[WS] Error parsing message:", err);
